@@ -2,17 +2,14 @@
 from __future__ import annotations
 
 import io
-import importlib.util
 import multiprocessing
 import os
-import subprocess
-import sys
 import warnings
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import redirect_stdout
 from itertools import repeat
 from pathlib import Path
-from typing import Callable, Iterable, List, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Sequence, Tuple
 
 
 def _detect_logical_cpus() -> int:
@@ -35,33 +32,7 @@ def configure_runtime() -> int:
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, str(cpu_total))
     return cpu_total
-
-
-def ensure_dependencies() -> None:
-    """Install required third-party packages if they are missing."""
-
-    required_packages = {
-        "matplotlib": "matplotlib",
-        "numpy": "numpy",
-        "pandas": "pandas",
-        "sklearn": "scikit-learn",
-    }
-
-    for module_name, package_name in required_packages.items():
-        if importlib.util.find_spec(module_name) is None:
-            print(f"Installing missing dependency: {package_name}")
-            try:
-                subprocess.check_call(
-                    [sys.executable, "-m", "pip", "install", package_name]
-                )
-            except subprocess.CalledProcessError as exc:
-                raise RuntimeError(
-                    f"Failed to install required dependency '{package_name}'."
-                ) from exc
-
-
 CPU_COUNT = configure_runtime()
-ensure_dependencies()
 
 
 import matplotlib
@@ -458,6 +429,60 @@ def create_preprocessor(sparse: bool = True) -> ColumnTransformer:
     )
 
 
+def _simplify_feature_name(raw_name: str) -> str:
+    """Return a human-friendly label for a pipeline-generated feature name."""
+
+    if "__" not in raw_name:
+        return raw_name
+    _, remainder = raw_name.split("__", 1)
+    if "_" in remainder:
+        column, category = remainder.split("_", 1)
+        return f"{column}={category}"
+    return remainder
+
+
+def _build_feature_name_mapping(preprocessor: ColumnTransformer) -> Dict[str, str]:
+    """Map encoded feature names back to descriptive column-based labels."""
+
+    raw_names = list(preprocessor.get_feature_names_out())
+    friendly_names: List[str] = []
+    for name, transformer, columns in preprocessor.transformers_:
+        if transformer == "drop":
+            continue
+        if transformer == "passthrough":
+            friendly_names.extend([str(column) for column in columns])
+            continue
+        if name == "num":
+            friendly_names.extend([str(column) for column in columns])
+        elif name == "cat":
+            pipeline = transformer
+            if isinstance(pipeline, Pipeline):
+                onehot = pipeline.named_steps.get("onehot")
+            else:
+                onehot = pipeline
+            if hasattr(onehot, "categories_"):
+                for column, categories in zip(columns, onehot.categories_):
+                    friendly_names.extend(
+                        [f"{column}={category}" for category in categories]
+                    )
+            else:
+                friendly_names.extend([str(column) for column in columns])
+        else:
+            friendly_names.extend([str(column) for column in columns])
+
+    if len(raw_names) != len(friendly_names):
+        return {name: _simplify_feature_name(name) for name in raw_names}
+    return dict(zip(raw_names, friendly_names))
+
+
+def _format_features_for_display(
+    features: Iterable[str], mapping: Dict[str, str]
+) -> List[str]:
+    """Convert raw feature identifiers into reader-friendly labels."""
+
+    return [mapping.get(feature, _simplify_feature_name(feature)) for feature in features]
+
+
 def logistic_regression_part1(X_train, X_test, y_train, y_test) -> None:
     """Baseline logistic regression without feature selection."""
     print("===== Logistic Regression Part 1 =====")
@@ -490,6 +515,7 @@ def logistic_regression_part2(X_train, X_test, y_train, y_test) -> None:
     X_train_processed = preprocessor.fit_transform(X_train)
     X_test_processed = preprocessor.transform(X_test)
     feature_names = preprocessor.get_feature_names_out()
+    feature_name_mapping = _build_feature_name_mapping(preprocessor)
 
     estimator = LogisticRegression(max_iter=1000, solver="liblinear")
     rfe = RFE(estimator=estimator, n_features_to_select=15)
@@ -510,12 +536,16 @@ def logistic_regression_part2(X_train, X_test, y_train, y_test) -> None:
     selected_indices = np.where(rfe.support_)[0]
     selected_features = [feature_names[i] for i in selected_indices]
     selected_features = list(dict.fromkeys(selected_features))
+    friendly_top_three = _format_features_for_display(top_three, feature_name_mapping)
+    friendly_selected = _format_features_for_display(
+        selected_features, feature_name_mapping
+    )
 
     print("Top three features from RFE:")
-    for feature in top_three:
+    for feature in friendly_top_three:
         print(f"  {feature}")
     print("Features used in the RFE-based model:")
-    for feature in selected_features:
+    for feature in friendly_selected:
         print(f"  {feature}")
 
     X_train_selected = X_train_processed[:, selected_indices]
