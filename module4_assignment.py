@@ -1,9 +1,32 @@
 """Module 4 Assignment: Correlation and Regression."""
 from __future__ import annotations
 
+import importlib.util
+import subprocess
+import sys
 import warnings
 from pathlib import Path
 from typing import List, Tuple
+
+
+def ensure_dependencies() -> None:
+    """Install required third-party packages if they are missing."""
+
+    required_packages = {
+        "matplotlib": "matplotlib",
+        "numpy": "numpy",
+        "pandas": "pandas",
+        "sklearn": "scikit-learn",
+    }
+
+    for module_name, package_name in required_packages.items():
+        if importlib.util.find_spec(module_name) is None:
+            print(f"Installing missing dependency: {package_name}")
+            subprocess.check_call([sys.executable, "-m", "pip", "install", package_name])
+
+
+ensure_dependencies()
+
 
 import matplotlib.pyplot as plt
 import numpy as np
