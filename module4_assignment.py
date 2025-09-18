@@ -31,6 +31,7 @@ ensure_dependencies()
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -82,6 +83,70 @@ CATEGORICAL_FEATURES: List[str] = [
 ALL_FEATURES: List[str] = NUMERIC_FEATURES + CATEGORICAL_FEATURES
 
 
+def _render_figure_to_ascii(fig: Figure, max_width: int = 80) -> str:
+    """Convert a matplotlib figure to an ASCII art representation."""
+
+    fig.canvas.draw()
+    width, height = fig.canvas.get_width_height()
+    if width <= 0 or height <= 0:
+        return ""
+
+    buffer = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
+    image = buffer.reshape((height, width, 3))
+    grayscale = np.dot(image[..., :3], [0.2126, 0.7152, 0.0722])
+
+    target_width = min(max_width, width)
+    if target_width <= 0:
+        target_width = width
+
+    aspect_ratio = height / width
+    target_height = max(1, int(aspect_ratio * target_width * 0.55))
+
+    y_edges = np.linspace(0, height, target_height + 1, dtype=int)
+    x_edges = np.linspace(0, width, target_width + 1, dtype=int)
+    downsampled = np.zeros((target_height, target_width))
+
+    for i in range(target_height):
+        y0, y1 = y_edges[i], y_edges[i + 1]
+        if y1 <= y0:
+            y1 = min(height, y0 + 1)
+        for j in range(target_width):
+            x0, x1 = x_edges[j], x_edges[j + 1]
+            if x1 <= x0:
+                x1 = min(width, x0 + 1)
+            block = grayscale[y0:y1, x0:x1]
+            downsampled[i, j] = block.mean() if block.size else 0.0
+
+    normalized = downsampled - downsampled.min()
+    denom = normalized.max()
+    if denom > 0:
+        normalized /= denom
+
+    ascii_chars = np.asarray(list(" .:-=+*#%@"))
+    indices = (normalized * (len(ascii_chars) - 1)).astype(int)
+    ascii_lines = ["".join(ascii_chars[row]) for row in indices]
+    return "\n".join(ascii_lines)
+
+
+def save_and_display_plot(fig: Figure, path: Path, description: str, *, ascii_width: int = 80) -> None:
+    """Persist a figure to disk and print an inline ASCII preview if possible."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path)
+    print(f"Saved {description} to {path}.")
+
+    try:
+        ascii_preview = _render_figure_to_ascii(fig, max_width=ascii_width)
+    except Exception as exc:  # pragma: no cover - fallback path
+        print(f"Unable to display {description} inline: {exc}")
+    else:
+        if ascii_preview:
+            print(f"Inline preview of {description}:")
+            print(ascii_preview)
+
+    plt.close(fig)
+
+
 def load_dataset(csv_path: str | Path = "weatherAUS.csv") -> pd.DataFrame:
     """Load the dataset and enrich the date-based features."""
 
@@ -125,16 +190,18 @@ def basic_information(df: pd.DataFrame) -> None:
     for month, value in monthly_avg_min_temp.items():
         print(f"  Month {month:2d}: {value:.2f}°C")
 
-    plt.figure(figsize=(10, 6))
-    monthly_avg_min_temp.plot(kind="bar", color="skyblue")
-    plt.title("Average Minimum Temperature by Month")
-    plt.xlabel("Month")
-    plt.ylabel("Average MinTemp (°C)")
-    plt.tight_layout()
+    fig, ax = plt.subplots(figsize=(10, 6))
+    monthly_avg_min_temp.plot(kind="bar", color="skyblue", ax=ax)
+    ax.set_title("Average Minimum Temperature by Month")
+    ax.set_xlabel("Month")
+    ax.set_ylabel("Average MinTemp (°C)")
+    fig.tight_layout()
     chart_path = OUTPUT_DIR / "average_min_temp_by_month.png"
-    plt.savefig(chart_path)
-    plt.close()
-    print(f"Saved bar chart to {chart_path}.")
+    save_and_display_plot(
+        fig,
+        chart_path,
+        "average minimum temperature bar chart",
+    )
 
     unique_cities = df["Location"].nunique(dropna=True)
     print(f"Number of unique cities: {unique_cities}")
@@ -173,16 +240,18 @@ def correlation_min_temp_rainfall(df: pd.DataFrame) -> None:
     print(f"Pearson correlation: {pearson_corr:.4f}")
     print(f"Spearman correlation: {spearman_corr:.4f}")
 
-    plt.figure(figsize=(8, 6))
-    plt.scatter(subset["MinTemp"], subset["Rainfall"], alpha=0.3, edgecolor="none")
-    plt.title("Scatterplot of MinTemp vs Rainfall")
-    plt.xlabel("MinTemp (°C)")
-    plt.ylabel("Rainfall (mm)")
-    plt.tight_layout()
+    fig, ax = plt.subplots(figsize=(8, 6))
+    ax.scatter(subset["MinTemp"], subset["Rainfall"], alpha=0.3, edgecolor="none")
+    ax.set_title("Scatterplot of MinTemp vs Rainfall")
+    ax.set_xlabel("MinTemp (°C)")
+    ax.set_ylabel("Rainfall (mm)")
+    fig.tight_layout()
     scatter_path = OUTPUT_DIR / "scatter_mintemp_rainfall.png"
-    plt.savefig(scatter_path)
-    plt.close()
-    print(f"Saved scatterplot to {scatter_path}.")
+    save_and_display_plot(
+        fig,
+        scatter_path,
+        "MinTemp vs Rainfall scatterplot",
+    )
 
     if abs(pearson_corr) < 0.1:
         relationship = "negligible"
@@ -228,16 +297,18 @@ def city_rainfall_correlations(df: pd.DataFrame) -> None:
 
     city_variable = "Humidity3pm"
     city_subset = df[df["Location"] == best_city][[city_variable, "Rainfall"]].dropna()
-    plt.figure(figsize=(8, 6))
-    plt.scatter(city_subset[city_variable], city_subset["Rainfall"], alpha=0.4, edgecolor="none")
-    plt.title(f"{best_city}: Rainfall vs {city_variable}")
-    plt.xlabel(f"{city_variable}")
-    plt.ylabel("Rainfall (mm)")
-    plt.tight_layout()
+    fig, ax = plt.subplots(figsize=(8, 6))
+    ax.scatter(city_subset[city_variable], city_subset["Rainfall"], alpha=0.4, edgecolor="none")
+    ax.set_title(f"{best_city}: Rainfall vs {city_variable}")
+    ax.set_xlabel(f"{city_variable}")
+    ax.set_ylabel("Rainfall (mm)")
+    fig.tight_layout()
     scatter_path = OUTPUT_DIR / f"scatter_{best_city.lower()}_rainfall_{city_variable.lower()}.png"
-    plt.savefig(scatter_path)
-    plt.close()
-    print(f"Saved scatterplot to {scatter_path}.")
+    save_and_display_plot(
+        fig,
+        scatter_path,
+        f"{best_city} rainfall scatterplot",
+    )
     print(
         f"Interpretation: The scatterplot for {best_city} compares afternoon humidity with rainfall. "
         "A dispersed cloud of points with a gentle upward trend suggests that higher humidity "
