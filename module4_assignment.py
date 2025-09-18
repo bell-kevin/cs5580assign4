@@ -59,9 +59,24 @@ CATEGORICAL_FEATURES: List[str] = [
 ALL_FEATURES: List[str] = NUMERIC_FEATURES + CATEGORICAL_FEATURES
 
 
-def load_dataset(csv_path: str = "weatherAUS.csv") -> pd.DataFrame:
+def load_dataset(csv_path: str | Path = "weatherAUS.csv") -> pd.DataFrame:
     """Load the dataset and enrich the date-based features."""
-    df = pd.read_csv(csv_path, na_values=["NA", ""])
+
+    candidate_paths = []
+    csv_path = Path(csv_path)
+    candidate_paths.append(csv_path)
+    if not csv_path.is_absolute():
+        script_dir = Path(__file__).resolve().parent
+        candidate_paths.append(script_dir / csv_path)
+
+    dataset_path = next((path for path in candidate_paths if path.is_file()), None)
+    if dataset_path is None:
+        searched = ", ".join(str(path.resolve()) for path in candidate_paths)
+        raise FileNotFoundError(
+            f"Dataset file not found. Looked for: {searched}"
+        )
+
+    df = pd.read_csv(dataset_path, na_values=["NA", ""])
     df["Date"] = pd.to_datetime(df["Date"], format="%Y-%m-%d")
     df["Year"] = df["Date"].dt.year
     df["Month"] = df["Date"].dt.month
