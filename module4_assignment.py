@@ -559,6 +559,9 @@ def main() -> None:
     )
     max_workers = min(len(modelling_tasks), CPU_COUNT)
     print(
+        "Using parallelization to accelerate the weather modelling tasks when possible."
+    )
+    print(
         f"Detected {CPU_COUNT} logical processors."
         f" Using up to {max_workers} workers for modelling tasks."
     )
