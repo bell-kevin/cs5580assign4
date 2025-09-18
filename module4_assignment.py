@@ -176,70 +176,12 @@ def _execute_tasks_in_parallel(
             print(output, end="")
 
 
-def _render_figure_to_ascii(fig: Figure, max_width: int = 80) -> str:
-    """Convert a matplotlib figure to an ASCII art representation."""
-
-    fig.canvas.draw()
-    width, height = fig.canvas.get_width_height()
-    if width <= 0 or height <= 0:
-        return ""
-
-    if hasattr(fig.canvas, "tostring_rgb"):
-        buffer = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
-        image = buffer.reshape((height, width, 3))
-    else:
-        rgba_view = np.asarray(fig.canvas.buffer_rgba(), dtype=np.uint8)
-        image = rgba_view.reshape((height, width, 4))[..., :3]
-    grayscale = np.dot(image[..., :3], [0.2126, 0.7152, 0.0722])
-
-    target_width = min(max_width, width)
-    if target_width <= 0:
-        target_width = width
-
-    aspect_ratio = height / width
-    target_height = max(1, int(aspect_ratio * target_width * 0.55))
-
-    y_edges = np.linspace(0, height, target_height + 1, dtype=int)
-    x_edges = np.linspace(0, width, target_width + 1, dtype=int)
-    downsampled = np.zeros((target_height, target_width))
-
-    for i in range(target_height):
-        y0, y1 = y_edges[i], y_edges[i + 1]
-        if y1 <= y0:
-            y1 = min(height, y0 + 1)
-        for j in range(target_width):
-            x0, x1 = x_edges[j], x_edges[j + 1]
-            if x1 <= x0:
-                x1 = min(width, x0 + 1)
-            block = grayscale[y0:y1, x0:x1]
-            downsampled[i, j] = block.mean() if block.size else 0.0
-
-    normalized = downsampled - downsampled.min()
-    denom = normalized.max()
-    if denom > 0:
-        normalized /= denom
-
-    ascii_chars = np.asarray(list(" .:-=+*#%@"))
-    indices = (normalized * (len(ascii_chars) - 1)).astype(int)
-    ascii_lines = ["".join(ascii_chars[row]) for row in indices]
-    return "\n".join(ascii_lines)
-
-
-def save_and_display_plot(fig: Figure, path: Path, description: str, *, ascii_width: int = 80) -> None:
-    """Persist a figure to disk and print an inline ASCII preview if possible."""
+def save_and_display_plot(fig: Figure, path: Path, description: str) -> None:
+    """Persist a figure to disk."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path)
     print(f"Saved {description} to {path}.")
-
-    try:
-        ascii_preview = _render_figure_to_ascii(fig, max_width=ascii_width)
-    except Exception as exc:  # pragma: no cover - fallback path
-        print(f"Unable to display {description} inline: {exc}")
-    else:
-        if ascii_preview:
-            print(f"Inline preview of {description}:")
-            print(ascii_preview)
 
     plt.close(fig)
 
