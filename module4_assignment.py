@@ -1,6 +1,7 @@
 """Module 4 Assignment: Correlation and Regression."""
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import os
@@ -98,76 +99,30 @@ def detect_logical_processors() -> int:
     return count
 
 
-def _render_figure_to_ascii(fig: Figure, max_width: int = 80) -> str:
-    """Convert a matplotlib figure to an ASCII art representation."""
+def _figure_to_data_uri(fig: Figure) -> str:
+    """Return a data URI containing the PNG representation of ``fig``."""
 
-    canvas = fig.canvas
-    if not hasattr(canvas, "tostring_rgb"):
-        canvas = FigureCanvasAgg(fig)
-
-    canvas.draw()
-    if hasattr(canvas, "tostring_rgb"):
-        width, height = canvas.get_width_height()
-        if width <= 0 or height <= 0:
-            return ""
-        buffer = np.frombuffer(canvas.tostring_rgb(), dtype=np.uint8)
-        image = buffer.reshape((height, width, 3))
-    else:
-        buf, (width, height) = canvas.print_to_buffer()
-        if width <= 0 or height <= 0:
-            return ""
-        buffer = np.frombuffer(buf, dtype=np.uint8)
-        image = buffer.reshape((height, width, 4))[..., :3]
-    grayscale = np.dot(image[..., :3], [0.2126, 0.7152, 0.0722])
-
-    target_width = min(max_width, width)
-    if target_width <= 0:
-        target_width = width
-
-    aspect_ratio = height / width
-    target_height = max(1, int(aspect_ratio * target_width * 0.55))
-
-    y_edges = np.linspace(0, height, target_height + 1, dtype=int)
-    x_edges = np.linspace(0, width, target_width + 1, dtype=int)
-    downsampled = np.zeros((target_height, target_width))
-
-    for i in range(target_height):
-        y0, y1 = y_edges[i], y_edges[i + 1]
-        if y1 <= y0:
-            y1 = min(height, y0 + 1)
-        for j in range(target_width):
-            x0, x1 = x_edges[j], x_edges[j + 1]
-            if x1 <= x0:
-                x1 = min(width, x0 + 1)
-            block = grayscale[y0:y1, x0:x1]
-            downsampled[i, j] = block.mean() if block.size else 0.0
-
-    normalized = downsampled - downsampled.min()
-    denom = normalized.max()
-    if denom > 0:
-        normalized /= denom
-
-    ascii_chars = np.asarray(list(" .:-=+*#%@"))
-    indices = (normalized * (len(ascii_chars) - 1)).astype(int)
-    ascii_lines = ["".join(ascii_chars[row]) for row in indices]
-    return "\n".join(ascii_lines)
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png")
+    buffer.seek(0)
+    encoded = base64.b64encode(buffer.read()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
 
 
 def save_and_display_plot(fig: Figure, path: Path, description: str, *, ascii_width: int = 80) -> None:
-    """Persist a figure to disk and print an inline ASCII preview if possible."""
+    """Persist a figure to disk and print an inline PNG preview if possible."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path)
     print(f"Saved {description} to {path}.")
 
     try:
-        ascii_preview = _render_figure_to_ascii(fig, max_width=ascii_width)
+        data_uri = _figure_to_data_uri(fig)
     except Exception as exc:  # pragma: no cover - fallback path
         print(f"Unable to display {description} inline: {exc}")
     else:
-        if ascii_preview:
-            print(f"Inline preview of {description}:")
-            print(ascii_preview)
+        print(f"Inline preview of {description} (Markdown image syntax):")
+        print(f"![{description}]({data_uri})")
 
     plt.close(fig)
 
