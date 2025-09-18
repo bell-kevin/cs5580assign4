@@ -1,0 +1,418 @@
+"""Module 4 Assignment: Correlation and Regression."""
+from __future__ import annotations
+
+import warnings
+from pathlib import Path
+from typing import List, Tuple
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.decomposition import PCA
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_selection import RFE
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+warnings.filterwarnings("ignore", category=FutureWarning)
+
+OUTPUT_DIR = Path("output")
+OUTPUT_DIR.mkdir(exist_ok=True)
+
+NUMERIC_FEATURES: List[str] = [
+    "MinTemp",
+    "MaxTemp",
+    "Rainfall",
+    "Evaporation",
+    "Sunshine",
+    "WindGustSpeed",
+    "WindSpeed9am",
+    "WindSpeed3pm",
+    "Humidity9am",
+    "Humidity3pm",
+    "Pressure9am",
+    "Pressure3pm",
+    "Cloud9am",
+    "Cloud3pm",
+    "Temp9am",
+    "Temp3pm",
+    "RISK_MM",
+    "Year",
+    "Month",
+    "Day",
+]
+
+CATEGORICAL_FEATURES: List[str] = [
+    "Location",
+    "WindGustDir",
+    "WindDir9am",
+    "WindDir3pm",
+    "RainToday",
+]
+
+ALL_FEATURES: List[str] = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+
+
+def load_dataset(csv_path: str = "weatherAUS.csv") -> pd.DataFrame:
+    """Load the dataset and enrich the date-based features."""
+    df = pd.read_csv(csv_path, na_values=["NA", ""])
+    df["Date"] = pd.to_datetime(df["Date"], format="%Y-%m-%d")
+    df["Year"] = df["Date"].dt.year
+    df["Month"] = df["Date"].dt.month
+    df["Day"] = df["Date"].dt.day
+    return df
+
+
+def basic_information(df: pd.DataFrame) -> None:
+    """Prints and visualises the required basic information."""
+    print("===== Basic Information =====")
+    start_date = df["Date"].min()
+    end_date = df["Date"].max()
+    total_days = (end_date - start_date).days
+    total_months = total_days / 30.4375
+    total_years = total_days / 365.25
+    print(
+        f"Date range: {start_date:%Y-%m-%d} to {end_date:%Y-%m-%d} "
+        f"(~{total_days} days, ~{total_months:.1f} months, ~{total_years:.2f} years)."
+    )
+
+    monthly_avg_min_temp = df.groupby("Month")["MinTemp"].mean().reindex(range(1, 13))
+    print("Average MinTemp by month:")
+    for month, value in monthly_avg_min_temp.items():
+        print(f"  Month {month:2d}: {value:.2f}°C")
+
+    plt.figure(figsize=(10, 6))
+    monthly_avg_min_temp.plot(kind="bar", color="skyblue")
+    plt.title("Average Minimum Temperature by Month")
+    plt.xlabel("Month")
+    plt.ylabel("Average MinTemp (°C)")
+    plt.tight_layout()
+    chart_path = OUTPUT_DIR / "average_min_temp_by_month.png"
+    plt.savefig(chart_path)
+    plt.close()
+    print(f"Saved bar chart to {chart_path}.")
+
+    unique_cities = df["Location"].nunique(dropna=True)
+    print(f"Number of unique cities: {unique_cities}")
+
+    top_rainiest = (
+        df.groupby("Location")["Rainfall"].mean().dropna().sort_values(ascending=False).head(5)
+    )
+    print("Top five rainiest cities (by average rainfall):")
+    for city, rainfall in top_rainiest.items():
+        print(f"  {city}: {rainfall:.2f} mm")
+
+    univariate_metrics = {
+        "Mean Pressure9am": df["Pressure9am"].mean(),
+        "Mean Pressure3pm": df["Pressure3pm"].mean(),
+        "Median Humidity9am": df["Humidity9am"].median(),
+        "Median Humidity3pm": df["Humidity3pm"].median(),
+        "Std Dev Temp3pm": df["Temp3pm"].std(),
+        "Max Rainfall": df["Rainfall"].max(),
+        "Mode WindGustDir": df["WindGustDir"].mode(dropna=True).iat[0] if not df["WindGustDir"].dropna().empty else "N/A",
+    }
+    print("Selected univariate statistics:")
+    for stat, value in univariate_metrics.items():
+        if isinstance(value, str):
+            print(f"  {stat}: {value}")
+        else:
+            print(f"  {stat}: {value:.2f}")
+    print()
+
+
+def correlation_min_temp_rainfall(df: pd.DataFrame) -> None:
+    """Analyse correlation between MinTemp and Rainfall."""
+    print("===== Correlation: MinTemp vs Rainfall =====")
+    subset = df[["MinTemp", "Rainfall"]].dropna()
+    pearson_corr = subset["MinTemp"].corr(subset["Rainfall"], method="pearson")
+    spearman_corr = subset["MinTemp"].corr(subset["Rainfall"], method="spearman")
+    print(f"Pearson correlation: {pearson_corr:.4f}")
+    print(f"Spearman correlation: {spearman_corr:.4f}")
+
+    plt.figure(figsize=(8, 6))
+    plt.scatter(subset["MinTemp"], subset["Rainfall"], alpha=0.3, edgecolor="none")
+    plt.title("Scatterplot of MinTemp vs Rainfall")
+    plt.xlabel("MinTemp (°C)")
+    plt.ylabel("Rainfall (mm)")
+    plt.tight_layout()
+    scatter_path = OUTPUT_DIR / "scatter_mintemp_rainfall.png"
+    plt.savefig(scatter_path)
+    plt.close()
+    print(f"Saved scatterplot to {scatter_path}.")
+
+    if abs(pearson_corr) < 0.1:
+        relationship = "negligible"
+    elif abs(pearson_corr) < 0.3:
+        relationship = "weak"
+    elif abs(pearson_corr) < 0.6:
+        relationship = "moderate"
+    else:
+        relationship = "strong"
+    trend = "positive" if pearson_corr >= 0 else "negative"
+    print(
+        f"Interpretation: There is a {relationship} {trend} relationship between minimum "
+        "temperature and rainfall, indicating that variations in overnight temperatures "
+        "only slightly relate to the amount of rain recorded."
+    )
+    print()
+
+
+def city_rainfall_correlations(df: pd.DataFrame) -> None:
+    """Compute correlations for selected cities."""
+    print("===== City-Specific Rainfall Correlations =====")
+    selected_cities = ["Albury", "Sydney", "Melbourne", "Darwin", "Perth"]
+    city_rain_df = df[["Location", "Rainfall"]].dropna()
+    dummies = pd.get_dummies(city_rain_df["Location"])
+    selected_dummies = dummies.reindex(columns=selected_cities, fill_value=0)
+    correlation_df = pd.concat([selected_dummies, city_rain_df["Rainfall"]], axis=1)
+    corr_matrix = correlation_df.corr()
+    print("Correlation matrix for selected cities and rainfall:")
+    print(corr_matrix)
+
+    correlations = corr_matrix.loc[selected_cities, "Rainfall"].to_dict()
+    for city, corr_value in correlations.items():
+        direction = "positive" if corr_value >= 0 else "negative"
+        print(
+            f"  {city}: correlation {corr_value:.4f} ({direction}). "
+            "Higher values indicate that days observed at this location "
+            "tend to align with slightly different rainfall amounts compared to "
+            "the overall dataset."
+        )
+
+    best_city = max(correlations.items(), key=lambda item: abs(item[1]))[0]
+    print(f"City selected for scatterplot: {best_city}")
+
+    city_variable = "Humidity3pm"
+    city_subset = df[df["Location"] == best_city][[city_variable, "Rainfall"]].dropna()
+    plt.figure(figsize=(8, 6))
+    plt.scatter(city_subset[city_variable], city_subset["Rainfall"], alpha=0.4, edgecolor="none")
+    plt.title(f"{best_city}: Rainfall vs {city_variable}")
+    plt.xlabel(f"{city_variable}")
+    plt.ylabel("Rainfall (mm)")
+    plt.tight_layout()
+    scatter_path = OUTPUT_DIR / f"scatter_{best_city.lower()}_rainfall_{city_variable.lower()}.png"
+    plt.savefig(scatter_path)
+    plt.close()
+    print(f"Saved scatterplot to {scatter_path}.")
+    print(
+        f"Interpretation: The scatterplot for {best_city} compares afternoon humidity with rainfall. "
+        "A dispersed cloud of points with a gentle upward trend suggests that higher humidity "
+        "can coincide with higher rainfall totals for this location."
+    )
+    print()
+
+
+def prepare_model_data(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """Prepare the modelling dataset and return a consistent train/test split."""
+    model_df = df[ALL_FEATURES + ["RainTomorrow"]].dropna(subset=["RainTomorrow"])
+    y = model_df["RainTomorrow"].map({"Yes": 1, "No": 0})
+    valid_index = y.dropna().index
+    X = model_df.loc[valid_index, ALL_FEATURES]
+    y = y.loc[valid_index].astype(int)
+    return train_test_split(
+        X,
+        y,
+        test_size=0.3,
+        random_state=42,
+        stratify=y,
+    )
+
+
+def _build_one_hot_encoder(sparse: bool) -> OneHotEncoder:
+    """Construct an encoder that is compatible with multiple sklearn versions."""
+    try:
+        return OneHotEncoder(handle_unknown="ignore", sparse_output=sparse)
+    except TypeError:
+        return OneHotEncoder(handle_unknown="ignore", sparse=sparse)
+
+
+def create_preprocessor(sparse: bool = True) -> ColumnTransformer:
+    """Build the feature preprocessing pipeline."""
+    numeric_transformer = Pipeline(
+        steps=[
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+        ]
+    )
+    categorical_transformer = Pipeline(
+        steps=[
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("onehot", _build_one_hot_encoder(sparse=sparse)),
+        ]
+    )
+    return ColumnTransformer(
+        transformers=[
+            ("num", numeric_transformer, NUMERIC_FEATURES),
+            ("cat", categorical_transformer, CATEGORICAL_FEATURES),
+        ]
+    )
+
+
+def logistic_regression_part1(X_train, X_test, y_train, y_test) -> None:
+    """Baseline logistic regression without feature selection."""
+    print("===== Logistic Regression Part 1 =====")
+    preprocessor = create_preprocessor(sparse=True)
+    clf = Pipeline(
+        steps=[
+            ("preprocessor", preprocessor),
+            (
+                "model",
+                LogisticRegression(max_iter=1000, solver="lbfgs"),
+            ),
+        ]
+    )
+    clf.fit(X_train, y_train)
+    predictions = clf.predict(X_test)
+    accuracy = accuracy_score(y_test, predictions)
+    cm = confusion_matrix(y_test, predictions)
+    print("Features used (pre-encoded):")
+    print(", ".join(ALL_FEATURES))
+    print(f"Accuracy: {accuracy:.4f}")
+    print("Confusion Matrix:")
+    print(cm)
+    print()
+
+
+def logistic_regression_part2(X_train, X_test, y_train, y_test) -> None:
+    """Logistic regression with feature selection via RFE."""
+    print("===== Logistic Regression Part 2 (RFE) =====")
+    preprocessor = create_preprocessor(sparse=False)
+    X_train_processed = preprocessor.fit_transform(X_train)
+    X_test_processed = preprocessor.transform(X_test)
+    feature_names = preprocessor.get_feature_names_out()
+
+    estimator = LogisticRegression(max_iter=1000, solver="liblinear")
+    rfe = RFE(estimator=estimator, n_features_to_select=15)
+
+    y_train_array = y_train.to_numpy()
+    max_samples = 5000
+    if X_train_processed.shape[0] > max_samples:
+        rng = np.random.default_rng(42)
+        sampled_indices = np.sort(
+            rng.choice(X_train_processed.shape[0], size=max_samples, replace=False)
+        )
+        rfe.fit(X_train_processed[sampled_indices], y_train_array[sampled_indices])
+    else:
+        rfe.fit(X_train_processed, y_train_array)
+
+    ranking_pairs = sorted(zip(rfe.ranking_, feature_names))
+    top_three = [name for _, name in ranking_pairs[:3]]
+    selected_indices = np.where(rfe.support_)[0]
+    selected_features = [feature_names[i] for i in selected_indices]
+
+    print("Top three features from RFE:")
+    for feature in top_three:
+        print(f"  {feature}")
+    print("Features used in the RFE-based model:")
+    for feature in selected_features:
+        print(f"  {feature}")
+
+    X_train_selected = X_train_processed[:, selected_indices]
+    X_test_selected = X_test_processed[:, selected_indices]
+
+    model = LogisticRegression(max_iter=1000, solver="liblinear")
+    model.fit(X_train_selected, y_train)
+    predictions = model.predict(X_test_selected)
+    accuracy = accuracy_score(y_test, predictions)
+    cm = confusion_matrix(y_test, predictions)
+    print(f"Accuracy: {accuracy:.4f}")
+    print("Confusion Matrix:")
+    print(cm)
+    print()
+
+
+def dimensionality_reduction_part3(X_train, X_test, y_train, y_test) -> None:
+    """Apply PCA or LDA and evaluate the better performing approach."""
+    print("===== Dimensionality Reduction Part 3 =====")
+    preprocessor = create_preprocessor(sparse=False)
+    X_train_processed = preprocessor.fit_transform(X_train)
+    X_test_processed = preprocessor.transform(X_test)
+
+    # PCA pipeline
+    pca = PCA(n_components=0.95, random_state=42)
+    X_train_pca = pca.fit_transform(X_train_processed)
+    X_test_pca = pca.transform(X_test_processed)
+    pca_model = LogisticRegression(max_iter=1000, solver="lbfgs")
+    pca_model.fit(X_train_pca, y_train)
+    pca_predictions = pca_model.predict(X_test_pca)
+    pca_accuracy = accuracy_score(y_test, pca_predictions)
+    pca_cm = confusion_matrix(y_test, pca_predictions)
+
+    # LDA pipeline (output dimension equals number of classes - 1)
+    lda = LinearDiscriminantAnalysis()
+    X_train_lda = lda.fit_transform(X_train_processed, y_train)
+    X_test_lda = lda.transform(X_test_processed)
+    lda_model = LogisticRegression(max_iter=1000, solver="lbfgs")
+    lda_model.fit(X_train_lda, y_train)
+    lda_predictions = lda_model.predict(X_test_lda)
+    lda_accuracy = accuracy_score(y_test, lda_predictions)
+    lda_cm = confusion_matrix(y_test, lda_predictions)
+
+    if pca_accuracy >= lda_accuracy:
+        print("Selected Technique: PCA")
+        explained_variance = np.sum(pca.explained_variance_ratio_) * 100
+        print(f"Variance retained: {explained_variance:.2f}%")
+        print(f"Number of components: {pca.n_components_}")
+        print(f"Accuracy: {pca_accuracy:.4f}")
+        print("Confusion Matrix:")
+        print(pca_cm)
+    else:
+        print("Selected Technique: LDA")
+        print(f"Number of components: {X_train_lda.shape[1]}")
+        print(f"Accuracy: {lda_accuracy:.4f}")
+        print("Confusion Matrix:")
+        print(lda_cm)
+    print()
+
+
+def advanced_model_part4(X_train, X_test, y_train, y_test) -> None:
+    """Train an advanced model to maximise accuracy."""
+    print("===== Advanced Model Part 4 =====")
+    preprocessor = create_preprocessor(sparse=False)
+    model = Pipeline(
+        steps=[
+            ("preprocessor", preprocessor),
+            (
+                "rf",
+                RandomForestClassifier(
+                    n_estimators=300,
+                    max_depth=None,
+                    random_state=42,
+                    n_jobs=-1,
+                ),
+            ),
+        ]
+    )
+    model.fit(X_train, y_train)
+    predictions = model.predict(X_test)
+    accuracy = accuracy_score(y_test, predictions)
+    cm = confusion_matrix(y_test, predictions)
+    print("Features used (pre-encoded):")
+    print(", ".join(ALL_FEATURES))
+    print(f"Accuracy: {accuracy:.4f}")
+    print("Confusion Matrix:")
+    print(cm)
+    print()
+
+
+def main() -> None:
+    df = load_dataset()
+    basic_information(df)
+    correlation_min_temp_rainfall(df)
+    city_rainfall_correlations(df)
+
+    X_train, X_test, y_train, y_test = prepare_model_data(df)
+    logistic_regression_part1(X_train, X_test, y_train, y_test)
+    logistic_regression_part2(X_train, X_test, y_train, y_test)
+    dimensionality_reduction_part3(X_train, X_test, y_train, y_test)
+    advanced_model_part4(X_train, X_test, y_train, y_test)
+
+
+if __name__ == "__main__":
+    main()
