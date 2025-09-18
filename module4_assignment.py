@@ -1,12 +1,40 @@
 """Module 4 Assignment: Correlation and Regression."""
 from __future__ import annotations
 
+import io
 import importlib.util
+import multiprocessing
+import os
 import subprocess
 import sys
 import warnings
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stdout
+from itertools import repeat
 from pathlib import Path
-from typing import List, Tuple
+from typing import Callable, Iterable, List, Sequence, Tuple
+
+
+def _detect_logical_cpus() -> int:
+    """Return the number of logical processors available on the machine."""
+
+    cpu_count = os.cpu_count()
+    if cpu_count is None:
+        try:
+            cpu_count = multiprocessing.cpu_count()
+        except NotImplementedError:
+            cpu_count = 1
+    return max(1, cpu_count)
+
+
+def configure_runtime() -> int:
+    """Configure thread-related environment variables and report CPU availability."""
+
+    cpu_total = _detect_logical_cpus()
+    # Encourage underlying native libraries to make use of the detected CPUs.
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(var, str(cpu_total))
+    return cpu_total
 
 
 def ensure_dependencies() -> None:
@@ -22,9 +50,17 @@ def ensure_dependencies() -> None:
     for module_name, package_name in required_packages.items():
         if importlib.util.find_spec(module_name) is None:
             print(f"Installing missing dependency: {package_name}")
-            subprocess.check_call([sys.executable, "-m", "pip", "install", package_name])
+            try:
+                subprocess.check_call(
+                    [sys.executable, "-m", "pip", "install", package_name]
+                )
+            except subprocess.CalledProcessError as exc:
+                raise RuntimeError(
+                    f"Failed to install required dependency '{package_name}'."
+                ) from exc
 
 
+CPU_COUNT = configure_runtime()
 ensure_dependencies()
 
 
@@ -81,6 +117,56 @@ CATEGORICAL_FEATURES: List[str] = [
 ]
 
 ALL_FEATURES: List[str] = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+
+
+def _run_task_with_captured_output(
+    task: Callable[..., None],
+    *args,
+    **kwargs,
+) -> str:
+    """Execute *task* and capture its stdout output."""
+
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        task(*args, **kwargs)
+    return buffer.getvalue()
+
+
+def _execute_single_task(task: Callable[..., None], args: Tuple) -> str:
+    """Execute ``task`` within a worker process and return its captured output."""
+
+    return _run_task_with_captured_output(task, *args)
+
+
+def _execute_tasks_in_parallel(
+    tasks: Sequence[Callable[..., None]],
+    positional_args: Iterable,
+) -> None:
+    """Run the provided tasks concurrently when beneficial.
+
+    The results from each task are printed in the original order once every
+    worker has completed.
+    """
+
+    args_tuple = tuple(positional_args)
+    max_workers = min(len(tasks), CPU_COUNT)
+    if max_workers <= 1:
+        for task in tasks:
+            print(_run_task_with_captured_output(task, *args_tuple), end="")
+        return
+
+    with ProcessPoolExecutor(max_workers=max_workers) as executor:
+        results = list(
+            executor.map(
+                _execute_single_task,
+                tasks,
+                repeat(args_tuple),
+            )
+        )
+
+    for output in results:
+        if output:
+            print(output, end="")
 
 
 def _render_figure_to_ascii(fig: Figure, max_width: int = 80) -> str:
@@ -511,16 +597,25 @@ def advanced_model_part4(X_train, X_test, y_train, y_test) -> None:
 
 
 def main() -> None:
+    modelling_tasks = (
+        logistic_regression_part1,
+        logistic_regression_part2,
+        dimensionality_reduction_part3,
+        advanced_model_part4,
+    )
+    max_workers = min(len(modelling_tasks), CPU_COUNT)
+    print(
+        f"Detected {CPU_COUNT} logical processors."
+        f" Using up to {max_workers} workers for modelling tasks."
+    )
+
     df = load_dataset()
     basic_information(df)
     correlation_min_temp_rainfall(df)
     city_rainfall_correlations(df)
 
     X_train, X_test, y_train, y_test = prepare_model_data(df)
-    logistic_regression_part1(X_train, X_test, y_train, y_test)
-    logistic_regression_part2(X_train, X_test, y_train, y_test)
-    dimensionality_reduction_part3(X_train, X_test, y_train, y_test)
-    advanced_model_part4(X_train, X_test, y_train, y_test)
+    _execute_tasks_in_parallel(modelling_tasks, (X_train, X_test, y_train, y_test))
 
 
 if __name__ == "__main__":
