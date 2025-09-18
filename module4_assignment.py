@@ -64,6 +64,9 @@ CPU_COUNT = configure_runtime()
 ensure_dependencies()
 
 
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -102,11 +105,12 @@ NUMERIC_FEATURES: List[str] = [
     "Cloud3pm",
     "Temp9am",
     "Temp3pm",
-    "RISK_MM",
     "Year",
     "Month",
     "Day",
 ]
+# ``RISK_MM`` intentionally omitted. The target ``RainTomorrow`` is derived from it,
+# so including it would leak future information into the models.
 
 CATEGORICAL_FEATURES: List[str] = [
     "Location",
@@ -180,8 +184,12 @@ def _render_figure_to_ascii(fig: Figure, max_width: int = 80) -> str:
     if width <= 0 or height <= 0:
         return ""
 
-    buffer = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
-    image = buffer.reshape((height, width, 3))
+    if hasattr(fig.canvas, "tostring_rgb"):
+        buffer = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
+        image = buffer.reshape((height, width, 3))
+    else:
+        rgba_view = np.asarray(fig.canvas.buffer_rgba(), dtype=np.uint8)
+        image = rgba_view.reshape((height, width, 4))[..., :3]
     grayscale = np.dot(image[..., :3], [0.2126, 0.7152, 0.0722])
 
     target_width = min(max_width, width)
