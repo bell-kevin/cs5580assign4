@@ -310,78 +310,91 @@ def correlation_min_temp_rainfall(df: pd.DataFrame) -> None:
 
 
 def city_rainfall_correlations(df: pd.DataFrame) -> None:
-    """Compute correlations for selected cities."""
+    """Analyse rainfall correlations using city indicator variables."""
+
     print("===== City-Specific Rainfall Correlations =====")
     selected_cities = ["Albury", "Sydney", "Melbourne", "Darwin", "Perth"]
-    continuous_features = [
-        "Humidity3pm",
-        "Humidity9am",
-        "Temp3pm",
-        "Temp9am",
-        "WindGustSpeed",
-        "WindSpeed3pm",
-        "Pressure3pm",
-        "Cloud3pm",
-        "Evaporation",
-        "Sunshine",
-    ]
 
-    correlation_rows = []
-    for city in selected_cities:
-        city_subset = df[df["Location"] == city][continuous_features + ["Rainfall"]]
-        if city_subset.empty:
-            print(f"  {city}: insufficient data for correlation analysis.")
-            continue
-
-        correlations = city_subset.corr()["Rainfall"].drop("Rainfall")
-        correlations = correlations.dropna()
-        if correlations.empty:
-            print(f"  {city}: rainfall has no variability with selected features.")
-            continue
-
-        top_features = correlations.reindex(correlations.abs().sort_values(ascending=False).index)
-        for feature, value in top_features.head(3).items():
-            correlation_rows.append({"City": city, "Feature": feature, "Correlation": value})
-
-    if not correlation_rows:
-        print("No valid correlations could be computed for the selected cities.")
+    subset = (
+        df[df["Location"].isin(selected_cities)][["Location", "Rainfall"]]
+        .dropna(subset=["Rainfall"])
+    )
+    if subset.empty:
+        print("No rainfall records are available for the selected cities.")
         print()
         return
 
-    correlation_df = pd.DataFrame(correlation_rows)
-    print("Top rainfall correlations by city (showing up to three strongest features):")
-    print(
-        correlation_df.to_string(
-            index=False,
-            formatters={"Correlation": lambda value: f"{value:+.3f}"},
+    city_indicators = pd.get_dummies(subset["Location"], prefix="Location")
+    encoded = city_indicators.join(subset["Rainfall"])
+
+    correlation_matrix = encoded.corr(numeric_only=True)
+    city_columns = list(city_indicators.columns)
+    rainfall_correlations = (
+        correlation_matrix.loc[city_columns, "Rainfall"].dropna().sort_values(
+            key=lambda values: values.abs(), ascending=False
         )
     )
 
-    strongest_entry = max(correlation_rows, key=lambda row: abs(row["Correlation"]))
-    best_city = strongest_entry["City"]
-    city_variable = strongest_entry["Feature"]
-    best_correlation = strongest_entry["Correlation"]
+    if rainfall_correlations.empty:
+        print("Rainfall variability is insufficient to compute correlations.")
+        print()
+        return
+
+    display_matrix = correlation_matrix.loc[city_columns + ["Rainfall"], ["Rainfall"]]
+    friendly_index = []
+    for column in display_matrix.index:
+        if column.startswith("Location_"):
+            friendly_index.append(column.split("Location_", 1)[1])
+        else:
+            friendly_index.append(column)
+    display_matrix.index = friendly_index
+
+    print("Correlation matrix (city indicators vs rainfall):")
     print(
-        f"Strongest observed relationship: {best_city} rainfall vs {city_variable} "
-        f"(correlation {best_correlation:+.3f})."
+        display_matrix.to_string(
+            float_format=lambda value: f"{value:+.3f}" if pd.notna(value) else "NaN"
+        )
     )
 
-    city_subset = df[df["Location"] == best_city][[city_variable, "Rainfall"]].dropna()
+    discussion_lines = [
+        "Interpretation of correlation matrix:",
+    ]
+    for column, correlation in rainfall_correlations.items():
+        city_name = column.split("Location_", 1)[1] if column.startswith("Location_") else column
+        tendency = "higher" if correlation >= 0 else "lower"
+        discussion_lines.append(
+            f"  • Rainfall tends to be {tendency} on days recorded in {city_name} "
+            f"(correlation {correlation:+.3f})."
+        )
+    print("\n".join(discussion_lines))
+
+    best_city_column = rainfall_correlations.index[0]
+    best_city = (
+        best_city_column.split("Location_", 1)[1]
+        if best_city_column.startswith("Location_")
+        else best_city_column
+    )
+    best_correlation = rainfall_correlations.iloc[0]
+
+    best_city_encoded = encoded[[best_city_column, "Rainfall"]].copy()
+    rng = np.random.default_rng(42)
+    jitter = rng.uniform(-0.05, 0.05, size=best_city_encoded.shape[0])
+    x_values = best_city_encoded[best_city_column].to_numpy(dtype=float) + jitter
+
     fig, ax = plt.subplots(figsize=(8, 6))
-    ax.scatter(city_subset[city_variable], city_subset["Rainfall"], alpha=0.4, edgecolor="none")
-    ax.set_title(f"{best_city}: Rainfall vs {city_variable}")
-    ax.set_xlabel(city_variable)
+    ax.scatter(x_values, best_city_encoded["Rainfall"], alpha=0.4, edgecolor="none")
+    ax.set_title(f"Rainfall vs city indicator for {best_city}")
+    ax.set_xlabel(f"Indicator (1 = {best_city}, 0 = other selected cities)")
     ax.set_ylabel("Rainfall (mm)")
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels(["Other cities", best_city])
     fig.tight_layout()
     scatter_path = OUTPUT_DIR / (
-        f"scatter_{best_city.lower()}_rainfall_{city_variable.lower()}.png"
+        f"scatter_{best_city.lower()}_rainfall_indicator.png"
     )
-    save_and_display_plot(
-        fig,
-        scatter_path,
-        f"{best_city} rainfall scatterplot",
-    )
+    save_and_display_plot(fig, scatter_path, f"{best_city} rainfall indicator scatterplot")
 
+    strength: str
     if abs(best_correlation) < 0.1:
         strength = "negligible"
     elif abs(best_correlation) < 0.3:
@@ -392,10 +405,9 @@ def city_rainfall_correlations(df: pd.DataFrame) -> None:
         strength = "strong"
     tendency = "positive" if best_correlation >= 0 else "negative"
     print(
-        "Interpretation: The scatterplot visualises a "
-        f"{strength} {tendency} relationship between rainfall and {city_variable} in {best_city}, "
-        "highlighting how changes in that meteorological measurement align with rainfall totals for "
-        "this location."
+        "The scatterplot highlights the "
+        f"{strength} {tendency} association seen in the correlation matrix, with rainfall "
+        f"values clustered when the observation belongs to {best_city}."
     )
     print()
 
