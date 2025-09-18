@@ -145,12 +145,15 @@ def _execute_tasks_in_parallel(
     """Run the provided tasks concurrently when beneficial.
 
     The results from each task are printed in the original order once every
-    worker has completed.
+    worker has completed. Windows' ``spawn`` start method can produce
+    duplicated terminal output when combined with multiple processes, so the
+    execution falls back to a sequential strategy on that platform.
     """
 
     args_tuple = tuple(positional_args)
     max_workers = min(len(tasks), CPU_COUNT)
-    if max_workers <= 1:
+    should_run_sequentially = max_workers <= 1 or os.name == "nt"
+    if should_run_sequentially:
         for task in tasks:
             print(_run_task_with_captured_output(task, *args_tuple), end="")
         return
@@ -500,6 +503,7 @@ def logistic_regression_part2(X_train, X_test, y_train, y_test) -> None:
     top_three = [name for _, name in ranking_pairs[:3]]
     selected_indices = np.where(rfe.support_)[0]
     selected_features = [feature_names[i] for i in selected_indices]
+    selected_features = list(dict.fromkeys(selected_features))
 
     print("Top three features from RFE:")
     for feature in top_three:
