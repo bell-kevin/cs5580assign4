@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import os
 import subprocess
 import sys
 import warnings
@@ -28,9 +30,13 @@ def ensure_dependencies() -> None:
 ensure_dependencies()
 
 
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import redirect_stdout
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
@@ -83,16 +89,35 @@ CATEGORICAL_FEATURES: List[str] = [
 ALL_FEATURES: List[str] = NUMERIC_FEATURES + CATEGORICAL_FEATURES
 
 
+def detect_logical_processors() -> int:
+    """Return and report the number of logical CPU cores available."""
+
+    count = os.cpu_count() or 1
+    label = "processors" if count != 1 else "processor"
+    print(f"Detected {count} logical {label}.")
+    return count
+
+
 def _render_figure_to_ascii(fig: Figure, max_width: int = 80) -> str:
     """Convert a matplotlib figure to an ASCII art representation."""
 
-    fig.canvas.draw()
-    width, height = fig.canvas.get_width_height()
-    if width <= 0 or height <= 0:
-        return ""
+    canvas = fig.canvas
+    if not hasattr(canvas, "tostring_rgb"):
+        canvas = FigureCanvasAgg(fig)
 
-    buffer = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
-    image = buffer.reshape((height, width, 3))
+    canvas.draw()
+    if hasattr(canvas, "tostring_rgb"):
+        width, height = canvas.get_width_height()
+        if width <= 0 or height <= 0:
+            return ""
+        buffer = np.frombuffer(canvas.tostring_rgb(), dtype=np.uint8)
+        image = buffer.reshape((height, width, 3))
+    else:
+        buf, (width, height) = canvas.print_to_buffer()
+        if width <= 0 or height <= 0:
+            return ""
+        buffer = np.frombuffer(buf, dtype=np.uint8)
+        image = buffer.reshape((height, width, 4))[..., :3]
     grayscale = np.dot(image[..., :3], [0.2126, 0.7152, 0.0722])
 
     target_width = min(max_width, width)
@@ -480,10 +505,13 @@ def dimensionality_reduction_part3(X_train, X_test, y_train, y_test) -> None:
     print()
 
 
-def advanced_model_part4(X_train, X_test, y_train, y_test) -> None:
+def advanced_model_part4(
+    X_train, X_test, y_train, y_test, *, cpu_count: int | None = None
+) -> None:
     """Train an advanced model to maximise accuracy."""
     print("===== Advanced Model Part 4 =====")
     preprocessor = create_preprocessor(sparse=False)
+    n_jobs = cpu_count if cpu_count and cpu_count > 0 else -1
     model = Pipeline(
         steps=[
             ("preprocessor", preprocessor),
@@ -493,7 +521,7 @@ def advanced_model_part4(X_train, X_test, y_train, y_test) -> None:
                     n_estimators=300,
                     max_depth=None,
                     random_state=42,
-                    n_jobs=-1,
+                    n_jobs=n_jobs,
                 ),
             ),
         ]
@@ -510,17 +538,80 @@ def advanced_model_part4(X_train, X_test, y_train, y_test) -> None:
     print()
 
 
+MODEL_SECTION_ORDER = [
+    "logistic_regression_part1",
+    "logistic_regression_part2",
+    "dimensionality_reduction_part3",
+    "advanced_model_part4",
+]
+
+MODEL_SECTION_FUNCTIONS = {
+    "logistic_regression_part1": logistic_regression_part1,
+    "logistic_regression_part2": logistic_regression_part2,
+    "dimensionality_reduction_part3": dimensionality_reduction_part3,
+    "advanced_model_part4": advanced_model_part4,
+}
+
+
+def _model_worker(
+    section_key: str,
+    X_train: pd.DataFrame,
+    X_test: pd.DataFrame,
+    y_train: pd.Series,
+    y_test: pd.Series,
+    cpu_count: int,
+) -> Tuple[str, str]:
+    """Execute a modelling section in a separate process."""
+
+    buffer = io.StringIO()
+    func = MODEL_SECTION_FUNCTIONS[section_key]
+    kwargs = {"cpu_count": cpu_count} if section_key == "advanced_model_part4" else {}
+    with redirect_stdout(buffer):
+        func(X_train, X_test, y_train, y_test, **kwargs)
+    return section_key, buffer.getvalue()
+
+
 def main() -> None:
     df = load_dataset()
+    cpu_count = detect_logical_processors()
     basic_information(df)
     correlation_min_temp_rainfall(df)
     city_rainfall_correlations(df)
 
     X_train, X_test, y_train, y_test = prepare_model_data(df)
-    logistic_regression_part1(X_train, X_test, y_train, y_test)
-    logistic_regression_part2(X_train, X_test, y_train, y_test)
-    dimensionality_reduction_part3(X_train, X_test, y_train, y_test)
-    advanced_model_part4(X_train, X_test, y_train, y_test)
+    if cpu_count <= 1:
+        for section_key in MODEL_SECTION_ORDER:
+            func = MODEL_SECTION_FUNCTIONS[section_key]
+            kwargs = (
+                {"cpu_count": cpu_count}
+                if section_key == "advanced_model_part4"
+                else {}
+            )
+            func(X_train, X_test, y_train, y_test, **kwargs)
+    else:
+        max_workers = min(cpu_count, len(MODEL_SECTION_ORDER))
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(
+                    _model_worker,
+                    section_key,
+                    X_train,
+                    X_test,
+                    y_train,
+                    y_test,
+                    cpu_count,
+                ): section_key
+                for section_key in MODEL_SECTION_ORDER
+            }
+            results: dict[str, str] = {}
+            for future in as_completed(futures):
+                key, output = future.result()
+                results[key] = output
+
+        for section_key in MODEL_SECTION_ORDER:
+            output = results.get(section_key, "")
+            if output:
+                print(output, end="" if output.endswith("\n") else "\n")
 
 
 if __name__ == "__main__":
